@@ -121,6 +121,10 @@ ul.clean{padding-left:18px;margin:6px 0}ul.clean li{margin:3px 0}
   #modal .box{width:100vw;max-height:100vh;height:100%;border-radius:0;padding:14px}
   .mvbtns button{padding:10px 0}
 }
+.chunks{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.chunk{display:inline-flex;flex-direction:column;align-items:center;padding:4px 8px;border-radius:9px;border:1px solid var(--line);background:#16181f}
+.chunk code{font-size:14px;color:#e8eaf0}.chunk small{font-size:10.5px;font-weight:600}
+details.hook{margin-top:10px}details.hook summary{cursor:pointer;color:var(--acc2);font-size:13px}details.hook textarea{width:100%;margin-top:6px;font-size:13.5px}
 </style></head>
 <body><header id="topbar"><button id="menuBtn" aria-label="Menu">☰</button><b>Cube &amp; Juggle Mastery</b></header><div id="scrim"></div><aside id="side"><div class="brand"><div class="logo">🧊</div><div><b>Cube & Juggle</b><b>Mastery</b><small>by Mike Massiera</small></div></div><nav id="nav"></nav><div class="xpbox" id="xpbox"></div><div class="mut" style="font-size:11px;margin:14px 8px">Created with the help of AI.</div></aside>
 <main id="main"></main><div id="modal"><div class="box"><button class="x">✕</button><div class="inner"></div></div></div><canvas id="fx"></canvas>
@@ -284,6 +288,71 @@ function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):"f
 
   const API = { caseFor, SCHEMES, DIRS, FACE_OF, parse, toStr, invert, invertStr, Cube, scramble, rotMat, apply, mul };
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else G.CubeCore = API;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+// ===== Memory engine: FSRS-style scheduler + trigger chunking (shared, testable in Node) =====
+(function (G) {
+  const DAY = 864e5;
+  // Forgetting curve (FSRS power law): probability of recall after t days with stability s
+  const R = (t, s) => Math.pow(1 + t / (9 * s), -1);
+  // Interval (days) that keeps recall at the target retention r
+  const interval = (s, r) => Math.max(1, Math.round(9 * s * (1 / r - 1)));
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const INIT_S = [0.3, 1.2, 3, 8];      // Again, Hard, Good, Easy — first-review stability (days)
+  const INIT_D = [8, 6.5, 5, 3.5];       // difficulty 1 (easy) … 10 (hard)
+
+  // grade: 0 Again, 1 Hard, 2 Good, 3 Easy. Returns a new card state.
+  function review(card, grade, now, target) {
+    now = now || Date.now(); target = target || 0.9;
+    const c = Object.assign({ reps: 0, lapses: 0 }, card || {});
+    if (c.s == null && c.box != null) { c.s = [0.5, 1, 2, 4, 8, 16, 32][c.box] || 1; c.d = 5; c.last = (c.due || now) - c.s * DAY; c.reps = c.box; } // upgrade old Leitner cards
+    const first = !c.reps || c.s == null;
+    if (first) { c.s = INIT_S[grade]; c.d = INIT_D[grade]; }
+    else {
+      const t = Math.max(0, (now - (c.last || now)) / DAY), r = R(t, c.s);
+      c.d = clamp(c.d + (2 - grade) * 0.8 + (5 - c.d) * 0.05, 1, 10); // mean-revert toward 5
+      if (grade === 0) { c.lapses++; c.s = clamp(c.s * 0.22 * Math.pow(c.d, -0.15) * 2 + 0.1, 0.1, c.s); }
+      else {
+        const growth = Math.exp(1.25) * (11 - c.d) * Math.pow(c.s, -0.18) * (Math.exp((1 - r) * 1.1) - 1);
+        c.s = c.s * (1 + growth * (grade === 1 ? 0.45 : grade === 3 ? 1.5 : 1));
+        if (t < c.s * 0.25 && grade >= 2) c.s = Math.max(c.s, card.s || 0); // reviewing too early never hurts
+      }
+    }
+    c.reps++; c.last = now; c.lastG = grade;
+    const days = grade === 0 ? 0 : interval(c.s, target);
+    c.due = grade === 0 ? now + 60e3 : now + days * DAY;
+    c.ivl = days;
+    return c;
+  }
+  const recallNow = (c, now) => c && c.s ? R(Math.max(0, ((now || Date.now()) - (c.last || 0)) / DAY), c.s) : 0;
+  const stage = c => !c || !c.reps ? 'new' : c.lastG === 0 ? 'relearn' : c.s < 3 ? 'learning' : c.s < 21 ? 'young' : 'mature';
+
+  // ---- Chunking: split an algorithm into named finger-trick triggers ----
+  const TRIGGERS = [
+    ["R U R' U R U2 R'", 'Sune', '#ff8c42'], ["R U2 R' U' R U' R'", 'Antisune', '#ff8c42'], ["L' U' L U' L' U2 L", 'Left Sune', '#ff8c42'],
+    ["F R U R' U' F'", 'F-Sexy-F′', '#06d6a0'], ["f R U R' U' f'", 'f-Sexy-f′', '#06d6a0'], ["F U R U' R' F'", 'F-ReverseSexy-F′', '#06d6a0'],
+    ["R U R' U'", 'Sexy', '#3a86ff'], ["U R U' R'", 'Reverse sexy', '#3a86ff'], ["R' U' R U", 'Left-hand sexy', '#3a86ff'], ["L' U' L U", 'Lefty sexy', '#3a86ff'], ["r U R' U'", 'Fat sexy', '#3a86ff'],
+    ["R' F R F'", 'Sledgehammer', '#c77dff'], ["F R' F' R", 'Hedgeslammer', '#c77dff'], ["r' F R F'", 'Fat sledge', '#c77dff'],
+    ["R U2 R'", 'Long insert', '#ffd60a'], ["R U R'", 'Insert', '#ffd60a'], ["R U' R'", 'Pair-up', '#ffd60a'], ["R' U' R", 'Back insert', '#ffd60a'], ["R' U R", 'Back pair-up', '#ffd60a'],
+    ["F' U' F", 'F insert', '#ffd60a'], ["F' U F", 'F pair-up', '#ffd60a'], ["L' U' L", 'L insert', '#ffd60a'], ["L U L'", 'L pair-up', '#ffd60a'],
+    ["M2 U M2", 'M2 sandwich', '#f72585'], ["M2 U2 M2", 'M2 sandwich (U2)', '#f72585'], ["R2 D' R U2 R' D R U2 R", 'Headlights', '#ff8c42'],
+    ["R D R' D'", 'D-sexy', '#4cc9f0'], ["R D' R'", 'D insert', '#4cc9f0'], ["x R' U R' D2 R U' R'", 'A-perm start', '#4cc9f0']
+  ];
+  function chunk(alg, parse, toStr) {
+    const mv = parse(alg).map(m => toStr([m])); const out = []; let i = 0;
+    const T = TRIGGERS.map(([a, n, c]) => [a.split(' '), n, c]).sort((a, b) => b[0].length - a[0].length);
+    while (i < mv.length) {
+      const hit = T.find(([seq]) => seq.length <= mv.length - i && seq.every((x, k) => mv[i + k] === x));
+      if (hit) { out.push({ moves: hit[0].join(' '), name: hit[1], col: hit[2] }); i += hit[0].length; }
+      else { const last = out[out.length - 1]; if (last && !last.name) last.moves += ' ' + mv[i]; else out.push({ moves: mv[i], name: '' }); i++; }
+    }
+    return out;
+  }
+  // a short spoken "story" of the chunks, e.g. "F · Sexy · Sexy · F′"
+  const story = ch => ch.map(c => c.name || c.moves).join(' · ');
+
+  const API = { review, recallNow, stage, interval, R, chunk, story, TRIGGERS, DAY };
+  if (typeof module !== 'undefined' && module.exports) module.exports = API; else G.MemCore = API;
 })(typeof window !== 'undefined' ? window : globalThis);
 
 // ===== Algorithm database (yellow on top, green in front). Every algorithm is machine-checked by tests. =====
@@ -2666,14 +2735,14 @@ window.LIBRARY = [
 
   // ---------- state ----------
   const KEY = 'cube-juggle-mastery-v1';
-  const DEF = { xp: 0, streak: { last: '', n: 0 }, alg: {}, srs: {}, solves: [], jdone: {}, rec: {}, plan: {}, ach: {}, set: { insp: true, tps: 4 }, quiz: { best: 0 }, trainerReps: 0, bldBest: 0, start: Date.now() };
+  const DEF = { hooks: {}, rlog: {}, lp: {}, memo: {}, xp: 0, streak: { last: '', n: 0 }, alg: {}, srs: {}, solves: [], jdone: {}, rec: {}, plan: {}, ach: {}, set: { insp: true, tps: 4 }, quiz: { best: 0 }, trainerReps: 0, bldBest: 0, start: Date.now() };
   let S; try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = Object.assign({}, DEF); }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } try { gsChanged(); } catch (e) { } };
   const DESKTOP = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lib);
 
   /* ---------- GitHub sync: phone <-> Mac through a private gist (same idea as Project Mastery) ---------- */
   const GS = { key: 'cjm-gsync', tkey: 'cjm-doc-t', hkey: 'cjm-doc-h', file: 'cube-juggle-mastery-sync.json', desc: 'Cube & Juggle Mastery sync (do not edit)' };
-  const MAPS = ['alg', 'srs', 'jdone', 'rec', 'plan', 'ach'], MAXK = ['xp', 'trainerReps', 'bldBest', 'opened'], SCAL = ['streak', 'set', 'quiz', 'start'];
+  const MAPS = ['alg', 'srs', 'jdone', 'rec', 'plan', 'ach', 'hooks', 'rlog', 'lp', 'memo'], MAXK = ['xp', 'trainerReps', 'bldBest', 'opened'], SCAL = ['streak', 'set', 'quiz', 'start', 'mem', 'palace'];
   const lsj = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
   const lss = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
   const gsCfg = () => lsj(GS.key, {}), gsSave = o => lss(GS.key, o);
@@ -2828,7 +2897,7 @@ window.LIBRARY = [
   // ---------- navigation ----------
   const NAV = [
     ['sec', 'Start'], ['home', '🏠', 'Home'],
-    ['sec', 'Rubik\'s Cube'], ['vcube', '🧊', 'Virtual Cube'], ['methods', '🗺️', 'Methods'], ['algs', '📚', 'Algorithms'], ['trainer', '🎯', 'Trainer & Quiz'], ['timer', '⏱️', 'Timer'], ['bld', '🙈', 'Blindfolded'], ['puzzles', '🧩', 'Other Puzzles'], ['magic', '🎩', 'Cube Magic'], ['csecrets', '🔑', 'Expert Secrets'], ['patterns', '✨', 'Patterns & Fun'],
+    ['sec', 'Rubik\'s Cube'], ['vcube', '🧊', 'Virtual Cube'], ['methods', '🗺️', 'Methods'], ['algs', '📚', 'Algorithms'], ['trainer', '🧠', 'Memory Trainer'], ['timer', '⏱️', 'Timer'], ['bld', '🙈', 'Blindfolded'], ['puzzles', '🧩', 'Other Puzzles'], ['magic', '🎩', 'Cube Magic'], ['csecrets', '🔑', 'Expert Secrets'], ['patterns', '✨', 'Patterns & Fun'],
     ['sec', 'Juggling'], ['sim', '🤹', 'Simulator'], ['jprog', '📈', '2–7 Balls Path'], ['tricks', '🎪', 'Tricks'], ['jsecrets', '🔑', 'Expert Secrets'], ['theory', '🔢', 'Siteswap Theory'], ['records', '🏆', 'Records'],
     ['sec', 'Program'], ['plan', '📅', '12-Week Plan'], ['library', '📂', 'My Library'], ['sync', '🔄', 'Sync phone ↔ Mac'], ['sources', '📖', 'Sources']
   ];
@@ -2887,11 +2956,12 @@ window.LIBRARY = [
     modal(`<div class="row" style="justify-content:space-between;margin-right:30px"><div><span class="tag">${esc(set.short)} · ${esc(a.group || '')}</span><h2 style="margin:6px 0 2px">${esc(a.name)}</h2></div><div>${diagram(a, 90)}</div></div>
       <div class="grid" style="grid-template-columns:1.4fr 1fr;align-items:start;margin-top:10px"><div>${playerHTML(380)}</div>
       <div><div class="card"><div class="mut" style="font-size:12px">ALGORITHM</div><div class="alg" style="font-size:18px;margin:4px 0 10px;user-select:text">${esc(a.alg)}</div>
-      ${a.tip ? `<div style="margin-bottom:10px">💡 ${esc(a.tip)}</div>` : ''}
+      ${chunkHTML(a.alg)}${a.tip ? `<div style="margin:10px 0">💡 ${esc(a.tip)}</div>` : ''}${hookBox(id)}
       <div class="mut" style="font-size:12px;margin-bottom:6px">YOUR STATUS</div><div class="row" id="stbtns">${STL.map((t, i) => `<button class="chip ${stat(id) === i ? 'on' : ''}" data-st="${i}">${t}</button>`).join('')}</div>
       <div class="mut" style="font-size:12.5px;margin-top:14px">How to learn it: watch it at slow speed 3×, do it on your cube 10× slowly, 10× fast, then mark it <b>Learning</b> so the Trainer brings it back on a spaced schedule.</div></div>
       <div class="card" style="margin-top:10px"><div class="mut" style="font-size:12px">SETUP (to practise this case on your own cube)</div><div class="alg" style="font-size:13px;margin-top:4px;user-select:text">${esc(caseFor(a.alg).setup)}</div><div class="mut" style="font-size:12px;margin-top:6px">Hold yellow on top, green in front, start from solved.</div></div></div></div>`);
-    $$('#stbtns [data-st]').forEach(b => b.onclick = () => { const v = +b.dataset.st; const old = stat(id); S.alg[id] = v; if (v === 1 && !S.srs[id]) S.srs[id] = { box: 0, due: Date.now() }; save(); $$('#stbtns .chip').forEach(c => c.classList.toggle('on', +c.dataset.st === v)); if (v === 2 && old !== 2) addXP(15, 'algorithm learned'); if (current === 'algs') VIEWS.algs(lastSet); });
+    $$('#stbtns [data-st]').forEach(b => b.onclick = () => { const v = +b.dataset.st; const old = stat(id); S.alg[id] = v; save(); $$('#stbtns .chip').forEach(c => c.classList.toggle('on', +c.dataset.st === v)); if (v === 2 && old !== 2) addXP(15, 'algorithm learned'); if (current === 'algs') VIEWS.algs(lastSet); });
+    bindHook(id);
     modalCleanup = player($('#modal .inner'), a.alg);
   }
 
@@ -2909,6 +2979,7 @@ window.LIBRARY = [
     const learned = k => SETS[k].items.filter(a => stat(a.id) === 2).length;
     const best5 = bestRec('5-ball cascade');
     const wk = currentWeek();
+    const srsIds = Object.keys(S.srs).filter(id => ALL[id] && S.srs[id].reps), dueAll = srsIds.filter(id => S.srs[id].due <= Date.now()).length, matureAll = srsIds.filter(id => S.srs[id].s >= 21).length;
     main.innerHTML = `<div class="hero"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><h1>Cube & Juggle Mastery</h1><p class="sub" style="margin:0">From the beginner method to CFOP, Roux, ZZ and blindfolded — and from 2 to 7 balls.</p></div><div style="text-align:right"><div class="big acc">Lv ${L.lvl}</div><div class="mut">${L.title}</div></div></div>
       <div class="bar" style="margin-top:16px"><div style="width:${L.pct}%"></div></div><div class="mut" style="font-size:12.5px;margin-top:6px">${S.xp} XP · next level at ${L.nxt} XP · 🔥 ${S.streak.n}-day streak</div></div>
       <div class="grid g4">
@@ -2918,13 +2989,15 @@ window.LIBRARY = [
         <div class="stat"><b>${learned('oll')}/57</b><span>OLL learned</span></div>
         <div class="stat"><b>${learned('look4')}/16</b><span>4-Look LL learned</span></div>
         <div class="stat"><b>${best5 || '—'}</b><span>Best 5-ball run</span></div>
+        <div class="stat method" data-go="trainer" style="border-color:${dueAll ? '#5a4612' : 'var(--line)'}"><b>${dueAll}</b><span>🧠 reviews due today</span></div>
+        <div class="stat"><b>${matureAll}</b><span>algorithms in long-term memory</span></div>
       </div>
       <h2>Today — week ${wk} of your 12-week plan</h2>
       <div class="grid g2"><div class="card"><h3>🧊 Cube</h3><p style="margin:0">${esc(CONTENT.plan[wk - 1].cube)}</p><div class="row" style="margin-top:10px"><button class="btn sm" data-go="algs">Algorithms</button><button class="btn sm" data-go="trainer">Trainer</button><button class="btn sm" data-go="timer">Timer</button></div></div>
       <div class="card"><h3>🤹 Juggling</h3><p style="margin:0">${esc(CONTENT.plan[wk - 1].jug)}</p><div class="row" style="margin-top:10px"><button class="btn sm" data-go="sim">Simulator</button><button class="btn sm" data-go="jprog" data-arg="5">5-ball path</button><button class="btn sm" data-go="records">Log a record</button></div></div></div>
       <h2>Quick start</h2>
       <div class="grid g3">
-        ${[['vcube', '🧊', 'Play with a 3D cube', 'Turn it with your keyboard, scramble, try any algorithm.'], ['algs', '📚', 'Learn 4-Look LL first', 'The fastest upgrade from the beginner method.'], ['sim', '🤹', 'Watch any pattern', 'Type a siteswap (441, 534, 97531…) and see it juggled.'], ['trainer', '🎯', 'PLL recognition quiz', 'Name the case — earn XP for streaks.'], ['bld', '🙈', 'Blindfolded lettering', 'Your memory skills meet the cube.'], ['jsecrets', '🔑', 'Secrets of numbers jugglers', 'What experts do that nobody tells you.'], ['magic', '🎩', 'Cube Magic', 'False shuffles, secret solves, the say-stop force.'], DESKTOP ? ['library', '📂', 'My Library', LIB.length + ' videos, sheets and books — one click to open.'] : ['sync', '🔄', 'Sync with the Mac', 'Keep phone and Mac progress together.']].map(c => `<div class="card method" data-go="${c[0]}"><div style="font-size:26px">${c[1]}</div><h3>${c[2]}</h3><div class="mut" style="font-size:13.5px">${c[3]}</div></div>`).join('')}
+        ${[['vcube', '🧊', 'Play with a 3D cube', 'Turn it with your keyboard, scramble, try any algorithm.'], ['algs', '📚', 'Learn 4-Look LL first', 'The fastest upgrade from the beginner method.'], ['sim', '🤹', 'Watch any pattern', 'Type a siteswap (441, 534, 97531…) and see it juggled.'], ['trainer', '🧠', 'Daily memory review', 'Spaced repetition with proof: type or perform each algorithm.'], ['bld', '🙈', 'Blindfolded lettering', 'Your memory skills meet the cube.'], ['jsecrets', '🔑', 'Secrets of numbers jugglers', 'What experts do that nobody tells you.'], ['magic', '🎩', 'Cube Magic', 'False shuffles, secret solves, the say-stop force.'], DESKTOP ? ['library', '📂', 'My Library', LIB.length + ' videos, sheets and books — one click to open.'] : ['sync', '🔄', 'Sync with the Mac', 'Keep phone and Mac progress together.']].map(c => `<div class="card method" data-go="${c[0]}"><div style="font-size:26px">${c[1]}</div><h3>${c[2]}</h3><div class="mut" style="font-size:13.5px">${c[3]}</div></div>`).join('')}
       </div>
       <h2>Achievements</h2><div class="grid g4">${ACH.map(a => `<div class="ach ${S.ach[a.id] ? 'on' : ''}"><div class="i">${a.i}</div><b style="font-size:13.5px">${a.t}</b><div class="mut" style="font-size:12px">${a.d}</div></div>`).join('')}</div>
       <div class="note">Created with the help of AI. Algorithms in this app are machine-checked on a simulated cube; every source and author that inspired the content is credited in Sources.</div>`;
@@ -2998,47 +3071,192 @@ window.LIBRARY = [
       ${groups.map(g => `<h2>${esc(g)}</h2><div class="grid g4">${set.items.filter(a => a.group === g).map(a => `<div class="acard"><span class="tag st st${stat(a.id)}" data-cyc="${a.id}" style="cursor:pointer">${STL[stat(a.id)]}</span><div class="dg" data-play="${a.id}">${diagram(a, 112)}</div><div class="nm">${esc(a.name)}</div><div class="alg">${esc(a.alg)}</div></div>`).join('')}</div>`).join('')}
       ${lastSet === 'f2l' ? '<div class="note">F2L numbering is this app\'s own (grouped by where the pieces are). Grey stickers = pieces that don\'t matter for this case.</div>' : ''}`;
     $$('[data-set]').forEach(b => b.onclick = () => VIEWS.algs(b.dataset.set));
-    $$('[data-cyc]').forEach(b => b.onclick = () => { const id = b.dataset.cyc, old = stat(id), v = (old + 1) % 3; S.alg[id] = v; if (v === 1 && !S.srs[id]) S.srs[id] = { box: 0, due: Date.now() }; save(); if (v === 2) addXP(15, 'algorithm learned'); VIEWS.algs(); });
+    $$('[data-cyc]').forEach(b => b.onclick = () => { const id = b.dataset.cyc, old = stat(id), v = (old + 1) % 3; S.alg[id] = v; save(); if (v === 2) addXP(15, 'algorithm learned'); VIEWS.algs(); });
   };
 
-  // --- Trainer & quiz ---
-  let trainMode = 'srs', trainSets = ['look4'];
+  // --- Memory Trainer (spaced repetition + verified active recall) ---
+  let trainMode = 'review', trainSets = ['look4'];
+  const MEM_TARGETS = { relaxed: [0.85, 'Relaxed · 85%'], standard: [0.9, 'Standard · 90%'], perfect: [0.95, 'Perfect recall · 95%'] };
+  const memSet = () => Object.assign({ target: 'perfect', newPerDay: 5, recall: 'type' }, S.mem || {});
+  const target = () => MEM_TARGETS[memSet().target][0];
+  const card = id => S.srs[id];
+  const isDue = (id, now) => { const c = card(id); return c && c.reps && c.due <= (now || Date.now()); };
+  const dayKey = (t) => new Date(t || Date.now()).toISOString().slice(0, 10);
+  function logReview(ok) { const k = dayKey(); const r = S.rlog[k] || { n: 0, ok: 0 }; r.n++; if (ok) r.ok++; S.rlog[k] = r; }
+  function newToday() { return (S.rlog[dayKey()] || {}).nw || 0; }
+  function chunkHTML(alg) { const ch = MemCore.chunk(alg, parse, toStr); return `<div class="chunks">${ch.map(c => `<span class="chunk" style="${c.name ? `border-color:${c.col};background:${c.col}22` : ''}"><code>${esc(c.moves)}</code>${c.name ? `<small style="color:${c.col}">${esc(c.name)}</small>` : ''}</span>`).join('')}</div>`; }
+  const hookOf = id => (S.hooks[id] || '');
+  // Build today's queue: due cards first (lowest recall probability first), then new cards up to the daily limit
+  function buildQueue() {
+    const now = Date.now(), all = trainSets.flatMap(k => SETS[k].items);
+    const due = all.filter(a => isDue(a.id, now)).sort((x, y) => MemCore.recallNow(card(x.id), now) - MemCore.recallNow(card(y.id), now));
+    const fresh = all.filter(a => !(card(a.id) && card(a.id).reps) && stat(a.id) === 1);
+    const room = Math.max(0, memSet().newPerDay - newToday());
+    const nw = fresh.slice(0, room);
+    // interleave new cards between reviews (spacing + interleaving beat blocking)
+    const q = []; let k = 0; due.forEach((a, i) => { q.push(a); if (i % 3 === 2 && k < nw.length) q.push(nw[k++]); }); while (k < nw.length) q.push(nw[k++]);
+    return { q, due: due.length, nw: nw.length, fresh: fresh.length, all };
+  }
+  let session = null;
   VIEWS.trainer = () => {
-    main.innerHTML = `<h1>Trainer & Quiz</h1><p class="sub">Spaced repetition for algorithms (like Anki) + a recognition quiz. Short daily sessions beat long ones.</p>
-      <div class="tabs"><button data-tm="srs" class="${trainMode === 'srs' ? 'on' : ''}">🧠 Recall trainer</button><button data-tm="quiz" class="${trainMode === 'quiz' ? 'on' : ''}">⚡ Recognition quiz</button></div>
-      <div class="row" style="margin-bottom:14px"><span class="mut">Sets:</span>${Object.keys(SETS).filter(k => !['lse', 'bld'].includes(k)).map(k => `<span class="chip ${trainSets.includes(k) ? 'on' : ''}" data-ts="${k}">${SETS[k].short}</span>`).join('')}</div><div id="tr"></div>`;
-    $$('[data-tm]').forEach(b => b.onclick = () => { trainMode = b.dataset.tm; VIEWS.trainer(); });
-    $$('[data-ts]').forEach(b => b.onclick = () => { const k = b.dataset.ts; trainSets = trainSets.includes(k) ? trainSets.filter(x => x !== k) : trainSets.concat(k); if (!trainSets.length) trainSets = [k]; VIEWS.trainer(); });
-    trainMode === 'srs' ? srsCard() : quizCard();
+    const m = memSet(), Q = buildQueue();
+    main.innerHTML = `<h1>Memory Trainer</h1><p class="sub">Built for long-term, perfect recall: see the case → recall the algorithm from memory → prove it (type it or do it on the cube) → the scheduler brings it back just before you would forget it.</p>
+      <div class="tabs"><button data-tm="review" class="${trainMode === 'review' ? 'on' : ''}">🧠 Daily review</button><button data-tm="quiz" class="${trainMode === 'quiz' ? 'on' : ''}">⚡ Recognition quiz</button><button data-tm="pairs" class="${trainMode === 'pairs' ? 'on' : ''}">🏛️ Letter pairs & palace</button><button data-tm="stats" class="${trainMode === 'stats' ? 'on' : ''}">📊 Memory stats</button><button data-tm="how" class="${trainMode === 'how' ? 'on' : ''}">❓ How it works</button></div>
+      ${['review', 'quiz', 'stats'].includes(trainMode) ? `<div class="row" style="margin-bottom:14px"><span class="mut">Sets:</span>${Object.keys(SETS).filter(k => !['lse', 'bld'].includes(k)).map(k => `<span class="chip ${trainSets.includes(k) ? 'on' : ''}" data-ts="${k}">${SETS[k].short}</span>`).join('')}</div>` : ''}<div id="tr"></div>`;
+    $$('[data-tm]').forEach(b => b.onclick = () => { trainMode = b.dataset.tm; session = null; VIEWS.trainer(); });
+    $$('[data-ts]').forEach(b => b.onclick = () => { const k = b.dataset.ts; trainSets = trainSets.includes(k) ? trainSets.filter(x => x !== k) : trainSets.concat(k); if (!trainSets.length) trainSets = [k]; session = null; VIEWS.trainer(); });
+    if (trainMode === 'review') reviewHome(Q); else if (trainMode === 'quiz') quizCard(); else if (trainMode === 'pairs') pairsView(); else if (trainMode === 'stats') statsView(Q); else howView();
   };
-  const BOX = [0, 1, 2, 4, 8, 16, 32].map(d => d * 864e5);
-  function srsPool() { const all = trainSets.flatMap(k => SETS[k].items); const lr = all.filter(a => stat(a.id) === 1); return { all, lr }; }
-  function srsCard() {
-    const { all, lr } = srsPool(); const el = $('#tr');
-    const pool = lr.length ? lr : all;
-    const due = pool.filter(a => !S.srs[a.id] || S.srs[a.id].due <= Date.now());
-    const pick = (due.length ? due : pool)[Math.floor(Math.random() * (due.length ? due.length : pool.length))];
-    const a = Object.assign({ set: ALL[pick.id].set }, pick);
-    const pre = ['', 'U', 'U2', "U'"][Math.floor(Math.random() * 4)];
-    el.innerHTML = `<div class="grid" style="grid-template-columns:1fr 1.2fr;align-items:start"><div class="card" style="text-align:center"><div class="mut" style="font-size:12px">${lr.length ? `${due.length} due · ${lr.length} in "Learning"` : 'Tip: mark algorithms as <b>Learning</b> to train them on a schedule. Showing all for now.'}</div>
-      <div style="margin:14px 0">${diagram(a, 200, a.set === 'f2l' || a.set === 'bld' || a.set === 'lse' ? '' : pre, true)}</div><div class="mut">${pre && a.set !== 'f2l' ? 'Case shown with a random U-turn: find the right angle (AUF)!' : ''}</div>
-      <div class="row" style="justify-content:center;margin-top:10px"><button class="btn pri" id="rev">Show answer (Space)</button></div></div>
-      <div class="card" id="ans" style="visibility:hidden"><span class="tag">${esc(SETS[a.set].short)} · ${esc(a.group || '')}</span><h2 style="margin:6px 0">${esc(a.name)}</h2><div class="alg" style="font-size:20px">${esc(a.alg)}</div>
-      <div class="row" style="margin-top:14px"><button class="btn" data-g="0">😵 Again</button><button class="btn" data-g="1">😐 Hard</button><button class="btn pri" data-g="2">🙂 Good</button><button class="btn" data-g="3">😎 Easy</button><button class="btn ghost" data-play="${a.id}">Watch ▶</button></div>
-      <div class="mut" style="font-size:12.5px;margin-top:10px">Keys: 1 Again · 2 Hard · 3 Good · 4 Easy. "Good" twice in a row over days moves it toward Learned.</div></div></div>`;
+  function reviewHome(Q) {
+    const m = memSet();
+    if (session && session.q.length) return reviewCard();
+    const nextDue = Q.all.map(a => card(a.id)).filter(c => c && c.reps).map(c => c.due).sort((a, b) => a - b)[0];
+    $('#tr').innerHTML = `<div class="grid" style="grid-template-columns:1.2fr 1fr;align-items:start"><div class="card"><div class="grid g3" style="gap:10px"><div class="stat"><b>${Q.due}</b><span>reviews due</span></div><div class="stat"><b>${Q.nw}</b><span>new today (limit ${m.newPerDay})</span></div><div class="stat"><b>${Q.fresh}</b><span>marked Learning, not started</span></div></div>
+      <div class="row" style="margin-top:14px">${Q.q.length ? `<button class="btn pri" id="go">▶ Start session (${Q.q.length} card${Q.q.length > 1 ? 's' : ''})</button>` : `<span class="ok">✔ Nothing due right now.</span> <span class="mut">${nextDue ? 'Next review: ' + new Date(nextDue).toLocaleString() : ''}</span>`}</div>
+      ${!Q.fresh && !Q.due ? `<div class="mut" style="margin-top:12px;font-size:13.5px">To add cards: open <b>Algorithms</b> and mark algorithms as <b>Learning</b> (or use the button below). New ones are introduced at ${m.newPerDay}/day so you never overload.</div>` : ''}
+      <div class="row" style="margin-top:12px"><button class="btn sm" id="addnext">+ Add the next 5 algorithms from the roadmap</button><button class="btn sm ghost" id="cram">Extra practice (not scheduled)</button></div></div>
+      <div class="card"><h3>Settings</h3><label class="mut" style="font-size:13px">Recall target</label><div class="row" style="margin:4px 0 10px">${Object.keys(MEM_TARGETS).map(k => `<span class="chip ${m.target === k ? 'on' : ''}" data-tg="${k}">${MEM_TARGETS[k][1]}</span>`).join('')}</div>
+      <label class="mut" style="font-size:13px">New algorithms per day</label><div class="row" style="margin:4px 0 10px">${[3, 5, 8, 12].map(n => `<span class="chip ${m.newPerDay === n ? 'on' : ''}" data-np="${n}">${n}</span>`).join('')}</div>
+      <label class="mut" style="font-size:13px">How you prove recall</label><div class="row" style="margin:4px 0">${[['type', '⌨️ Type it'], ['cube', '🧊 Do it on the 3D cube'], ['self', '🤚 Real cube + self-grade']].map(([k, l]) => `<span class="chip ${m.recall === k ? 'on' : ''}" data-rc="${k}">${l}</span>`).join('')}</div>
+      <div class="mut" style="font-size:12px;margin-top:8px">Typed and 3D answers are checked on the cube engine — any correct algorithm counts.</div></div></div>`;
+    const setM = (k, v) => { S.mem = Object.assign(memSet(), { [k]: v }); save(); VIEWS.trainer(); };
+    $$('[data-tg]').forEach(b => b.onclick = () => setM('target', b.dataset.tg));
+    $$('[data-np]').forEach(b => b.onclick = () => setM('newPerDay', +b.dataset.np));
+    $$('[data-rc]').forEach(b => b.onclick = () => setM('recall', b.dataset.rc));
+    if ($('#go')) $('#go').onclick = () => { session = { q: Q.q.slice(), done: 0, ok: 0, cram: false }; reviewCard(); };
+    $('#cram').onclick = () => { const pool = Q.all.filter(a => stat(a.id) >= 1); const p = (pool.length ? pool : Q.all).slice().sort(() => Math.random() - .5).slice(0, 10); session = { q: p, done: 0, ok: 0, cram: true }; reviewCard(); };
+    $('#addnext').onclick = () => { const order = ['look4', 'pll', 'f2l', 'oll', 'cmll', 'cmllf']; let n = 0; for (const k of order) for (const a of SETS[k].items) { if (n < 5 && !stat(a.id)) { S.alg[a.id] = 1; n++; } } save(); toast(n ? `Added ${n} algorithms to Learning` : 'Everything is already in Learning or Learned'); VIEWS.trainer(); };
+  }
+  function solvedModAUF(c) { for (const u of ['', 'U', 'U2', "U'"]) if (c.clone().alg(u).isSolved()) return true; return false; }
+  function reviewCard() {
     if (cleanup) cleanup();
-    const reveal = () => { $('#ans').style.visibility = 'visible'; };
-    $('#rev').onclick = reveal;
-    const grade = g => {
-      const r = S.srs[a.id] || { box: 0, due: 0 };
-      r.box = g === 0 ? 0 : g === 1 ? Math.max(0, r.box) : Math.min(6, r.box + (g === 3 ? 2 : 1));
-      r.due = Date.now() + (g === 0 ? 60e3 : BOX[r.box] || 864e5 / 2); S.srs[a.id] = r;
-      if (r.box >= 4 && stat(a.id) === 1) { S.alg[a.id] = 2; toast(`✅ ${esc(a.name)} is now <b>Learned</b>`); }
-      S.trainerReps = (S.trainerReps || 0) + 1; save(); addXP(g ? 3 : 1); srsCard();
+    if (!session.q.length) { const pct = session.done ? Math.round(session.ok / session.done * 100) : 0; $('#tr').innerHTML = `<div class="card" style="text-align:center;padding:30px"><div style="font-size:42px">🎉</div><h2>Session complete</h2><p class="mut">${session.done} reviews · ${pct}% recalled correctly</p><button class="btn pri" id="back">Back</button></div>`; if (session.done >= 10) confetti(); session = null; $('#back').onclick = () => VIEWS.trainer(); return; }
+    const a0 = session.q[0], a = Object.assign({ set: ALL[a0.id].set }, a0), m = memSet();
+    const ll = !['f2l', 'bld', 'lse'].includes(a.set);
+    const pre = ll ? ['', 'U', 'U2', "U'"][Math.floor(Math.random() * 4)] : '';
+    const c = card(a.id), isNew = !(c && c.reps);
+    const mode = isNew && !(c && c.studied) ? 'learn' : m.recall;
+    const caseCube = () => caseFor(a.alg).cube.alg(pre);
+    const t0 = Date.now();
+    $('#tr').innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:8px"><span class="tag">${session.cram ? 'Extra practice' : `${session.q.length} left`} · ${esc(SETS[a.set].short)}</span><span class="mut" style="font-size:12px">${isNew ? (c && c.studied ? '🌱 First test of a new card' : '🌱 New card — study it first') : `Stage: ${MemCore.stage(c)} · recall chance now ${Math.round(MemCore.recallNow(c) * 100)}%`}</span><button class="btn sm ghost" id="endS">End session</button></div>
+      <div class="grid" style="grid-template-columns:1fr 1.2fr;align-items:start"><div class="card" style="text-align:center">${mode === 'cube' ? `<div class="cubebox" id="rc" style="height:340px"></div><div class="mut" style="font-size:12.5px;margin-top:6px">Solve this case on the 3D cube with your keyboard (R U F … , Shift = prime). AUF at the end is allowed.</div><div class="mvbtns" id="rcb" style="margin-top:8px">${['R', 'L', 'U', 'D', 'F', 'B', "R'", "L'", "U'", "D'", "F'", "B'", 'R2', 'L2', 'U2', 'D2', 'F2', 'B2', 'r', "r'", 'M', "M'", 'f', "f'", 'x', 'y', "y'", 'z', 'S', 'E'].map(m => `<button>${m}</button>`).join('')}</div><div class="row" style="justify-content:center;margin-top:6px"><button class="btn sm" id="rcreset">Reset case</button></div>` : `<div style="margin:8px 0">${diagram(a, 220, pre, true)}</div><div class="mut" style="font-size:12.5px">${pre ? 'Shown from a random angle — recognise it anyway.' : ''}</div>`}</div>
+      <div class="card" id="rside">${mode === 'learn' ? learnHTML(a) : mode === 'type' ? `<h3>Type the algorithm from memory</h3><input id="ta" style="width:100%;font-family:SF Mono,Menlo,monospace;font-size:18px" placeholder="e.g. R U R' U' …" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="row" style="margin-top:10px"><button class="btn pri" id="chk">Check (Enter)</button><button class="btn" id="idk">I don't remember</button></div><div class="mut" style="font-size:12px;margin-top:8px">Saying it in your head is not enough — retrieving it fully is what builds the memory.</div>` : mode === 'cube' ? `<h3>Do it on the cube</h3><div class="mut">Moves: <b id="mvn">0</b></div><div class="row" style="margin-top:10px"><button class="btn" id="idk">I don't remember</button></div>` : `<h3>Do it on your real cube</h3><div class="mut" style="font-size:13.5px">Hold the case, execute it fully, then reveal.</div><div class="row" style="margin-top:10px"><button class="btn pri" id="rev">Reveal (Space)</button></div>`}<div id="fb"></div></div></div>`;
+    $('#endS').onclick = () => { session = null; VIEWS.trainer(); };
+    const showGrades = (ok, suggested, note) => {
+      const g = [['Again', 0], ['Hard', 1], ['Good', 2], ['Easy', 3]];
+      $('#fb').innerHTML = `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">${note || ''}<div class="mut" style="font-size:12px;margin-top:8px">CORRECT ALGORITHM</div><div class="alg" style="font-size:18px">${esc(a.alg)}</div>${chunkHTML(a.alg)}${hookBox(a.id)}
+        <div class="row" style="margin-top:12px">${g.filter(([, v]) => ok || v === 0).map(([l, v]) => `<button class="btn ${v === suggested ? 'pri' : ''}" data-g="${v}">${l} <span class="mut" style="font-size:11px">${v ? previewIvl(a.id, v) : '1 min'}</span></button>`).join('')}<button class="btn ghost" data-play="${a.id}">Watch ▶</button></div><div class="mut" style="font-size:11.5px;margin-top:6px">Keys 1–4 · ${ok ? 'suggested grade is highlighted from your speed' : 'it comes back in a minute, then again tomorrow'}</div></div>`;
+      bindHook(a.id);
+      $$('[data-g]').forEach(b => b.onclick = () => grade(+b.dataset.g));
+      keyGrade = true;
     };
-    $$('[data-g]').forEach(b => b.onclick = () => grade(+b.dataset.g));
-    const key = e => { if (current !== 'trainer' || trainMode !== 'srs' || $('#modal').classList.contains('on')) return; if (e.code === 'Space') { e.preventDefault(); reveal(); } if ($('#ans') && $('#ans').style.visibility === 'visible' && '1234'.includes(e.key)) grade(+e.key - 1); };
-    document.addEventListener('keydown', key); cleanup = () => document.removeEventListener('keydown', key);
+    let keyGrade = false;
+    const grade = g => {
+      keyGrade = false;
+      if (!session.cram) { S.srs[a.id] = MemCore.review(card(a.id), g, Date.now(), target()); if (isNew) { const k = dayKey(); const r = S.rlog[k] || { n: 0, ok: 0 }; r.nw = (r.nw || 0) + 1; S.rlog[k] = r; } }
+      logReview(g > 0); session.done++; if (g > 0) session.ok++;
+      const cc = card(a.id);
+      if (cc && cc.s >= 21 && stat(a.id) === 1) { S.alg[a.id] = 2; toast(`🏆 ${esc(a.name)} is now <b>Learned</b> (mature memory)`); }
+      if (cc && cc.lapses >= 4 && g === 0) toast(`🧩 ${esc(a.name)} keeps slipping — write a memory hook for it (story, image, chunk names).`);
+      session.q.shift(); if (g === 0) session.q.splice(Math.min(3, session.q.length), 0, a0); // see it again soon in this session
+      S.trainerReps = (S.trainerReps || 0) + 1; save(); addXP(g ? 3 : 1); reviewCard();
+    };
+    const fail = () => showGrades(false, 0, `<div class="bad">✘ Not this time — study the chunks and the hook below.</div>`);
+    const success = (moves) => { const secs = (Date.now() - t0) / 1000, n = parse(a.alg).length; const sug = secs < 2 + n * 0.45 ? 3 : secs < 5 + n * 0.9 ? 2 : 1; showGrades(true, sug, `<div class="ok">✔ Correct in ${secs.toFixed(1)} s${moves && moves !== a.alg ? ' — with your own valid algorithm' : ''}.</div>`); };
+    if (mode === 'learn') {
+      $('#lgo').onclick = () => { S.srs[a.id] = Object.assign({}, card(a.id) || {}, { studied: true, reps: 0 }); save(); reviewCard(); };
+      bindHook(a.id);
+    } else if (mode === 'type') {
+      const chk = () => { const v = $('#ta').value.trim(); if (!v) return; const mv = parse(v); const ok = ['', 'U', 'U2', "U'"].some(u => solvedModAUF(caseCube().alg(u).alg(mv))); if (ok) success(toStr(mv)); else fail(); $('#ta').disabled = true; $('#chk').disabled = true; };
+      $('#chk').onclick = chk; $('#ta').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); if (!$('#ta').disabled) chk(); } }; $('#idk').onclick = fail; $('#ta').focus();
+    } else if (mode === 'cube') {
+      const cv = cubeView(); cv.mount($('#rc')); const setup = () => { cv.reset(); cv.instant(caseFor(a.alg).setup + ' ' + pre); n = 0; $('#mvn').textContent = 0; }; let n = 0, done = false; setup();
+      cv.onMove = () => { n++; $('#mvn').textContent = n; }; cv.onIdle = () => { if (!done && n && solvedModAUF(cv.logic)) { done = true; success(); } };
+      $('#rcreset').onclick = setup; $('#idk').onclick = () => { done = true; fail(); };
+      $$('#rcb button').forEach(x => x.onclick = () => { if (!done) cv.play(x.textContent); });
+      const key = e => { if (keyGrade || done || e.metaKey || e.ctrlKey) return; const k = e.key.toUpperCase(), map = { R: 'R', L: 'L', U: 'U', D: 'D', F: 'F', B: 'B', M: 'M', E: 'E', S: 'S', X: 'x', Y: 'y', Z: 'z' }; if (map[k]) { e.preventDefault(); cv.play(map[k] + (e.shiftKey ? "'" : '')); } };
+      document.addEventListener('keydown', key); const prev = cleanup; cleanup = () => { document.removeEventListener('keydown', key); cv.onMove = null; cv.onIdle = null; cv.clearQueue(); };
+    } else { $('#rev').onclick = () => { $('#rev').remove(); showGrades(true, 2, ''); }; }
+    const gk = e => { if (current !== 'trainer' || $('#modal').classList.contains('on')) return; if (e.code === 'Space' && $('#rev')) { e.preventDefault(); $('#rev').click(); } if (keyGrade && '1234'.includes(e.key) && document.activeElement.tagName !== 'TEXTAREA') { const b = $(`[data-g="${+e.key - 1}"]`); if (b) b.click(); } };
+    document.addEventListener('keydown', gk); const c1 = cleanup; cleanup = () => { document.removeEventListener('keydown', gk); if (c1) c1(); };
+  }
+  // New card: encode deeply before the first test (picture → chunks → hook → watch), then test it
+  function learnHTML(a) {
+    return `<span class="tag">🌱 New · ${esc(a.group || '')}</span><h2 style="margin:6px 0">${esc(a.name)}</h2><div class="alg" style="font-size:19px">${esc(a.alg)}</div>
+      <div class="mut" style="font-size:12px;margin-top:10px">1 · CHUNKS — learn it as a few named pieces, not ${parse(a.alg).length} separate moves</div>${chunkHTML(a.alg)}
+      <div class="mut" style="font-size:12px;margin-top:10px">2 · STORY — say the chunk names out loud: <b>${esc(MemCore.story(MemCore.chunk(a.alg, parse, toStr)))}</b></div>
+      ${a.tip ? `<div class="mut" style="font-size:12.5px;margin-top:6px">💡 ${esc(a.tip)}</div>` : ''}
+      <div class="mut" style="font-size:12px;margin-top:10px">3 · HOOK — link the picture of the case to something vivid (an image, a joke, a body feeling)</div>${hookBox(a.id, true)}
+      <div class="mut" style="font-size:12px;margin-top:10px">4 · DO IT — watch it, then do it 5× slowly on your cube while looking at the case, 5× fast.</div>
+      <div class="row" style="margin-top:12px"><button class="btn" data-play="${a.id}">Watch ▶</button><button class="btn pri" id="lgo">I studied it — test me</button></div>`;
+  }
+  function hookBox(id, open) { return `<details class="hook" ${open || hookOf(id) ? 'open' : ''}><summary>🪝 Memory hook ${hookOf(id) ? '' : '<span class="mut">(add one)</span>'}</summary><textarea data-hook="${id}" rows="2" placeholder="e.g. 'Two sexies inside an F sandwich — like a burger with two patties'">${esc(hookOf(id))}</textarea></details>`; }
+  function bindHook(id) { const t = $(`[data-hook="${id}"]`); if (t) t.onchange = () => { const v = t.value.trim(); if (v) S.hooks[id] = v; else delete S.hooks[id]; save(); toast('Hook saved'); }; }
+  function previewIvl(id, g) { const c = MemCore.review(card(id), g, Date.now(), target()); const d = c.ivl; return d >= 30 ? Math.round(d / 30) + ' mo' : d + ' d'; }
+
+  // --- Stats ---
+  function statsView(Q) {
+    const now = Date.now(), cards = Q.all.map(a => ({ a, c: card(a.id) })).filter(x => x.c && x.c.reps);
+    const st = { learning: 0, relearn: 0, young: 0, mature: 0 }; cards.forEach(x => st[MemCore.stage(x.c)]++);
+    const days = []; for (let i = 0; i < 14; i++) { const t0 = new Date(); t0.setHours(0, 0, 0, 0); const a = t0.getTime() + i * MemCore.DAY, b = a + MemCore.DAY; days.push(cards.filter(x => (i === 0 ? x.c.due < b : x.c.due >= a && x.c.due < b)).length); }
+    const mx = Math.max(1, ...days);
+    let tot = 0, ok = 0; for (let i = 0; i < 30; i++) { const r = S.rlog[dayKey(now - i * MemCore.DAY)]; if (r) { tot += r.n; ok += r.ok; } }
+    const heat = []; for (let i = 83; i >= 0; i--) { const r = S.rlog[dayKey(now - i * MemCore.DAY)]; heat.push(r ? r.n : 0); }
+    const avgR = cards.length ? Math.round(cards.reduce((s, x) => s + MemCore.recallNow(x.c, now), 0) / cards.length * 100) : 0;
+    const leeches = cards.filter(x => x.c.lapses >= 3).sort((a, b) => b.c.lapses - a.c.lapses);
+    $('#tr').innerHTML = `<div class="grid g4"><div class="stat"><b>${avgR}%</b><span>estimated recall right now</span></div><div class="stat"><b>${tot ? Math.round(ok / tot * 100) + '%' : '—'}</b><span>actual recall, last 30 days</span></div><div class="stat"><b>${st.mature}</b><span>mature (21+ days stability)</span></div><div class="stat"><b>${st.learning + st.relearn + st.young}</b><span>still learning / young</span></div></div>
+      <div class="grid g2" style="margin-top:14px"><div class="card"><h3>Reviews due — next 14 days</h3><svg viewBox="0 0 280 110" width="100%">${days.map((d, i) => `<rect x="${i * 20 + 2}" y="${95 - d / mx * 85}" width="16" height="${d / mx * 85}" rx="3" fill="${i ? '#f2b33d' : '#ff5d8f'}"/><text x="${i * 20 + 10}" y="107" fill="#777" font-size="7" text-anchor="middle">${i ? '+' + i : 'now'}</text>${d ? `<text x="${i * 20 + 10}" y="${91 - d / mx * 85}" fill="#ccc" font-size="7" text-anchor="middle">${d}</text>` : ''}`).join('')}</svg></div>
+      <div class="card"><h3>Review activity — 12 weeks</h3><svg viewBox="0 0 170 80" width="100%">${heat.map((n, i) => `<rect x="${Math.floor(i / 7) * 13 + 4}" y="${(i % 7) * 10 + 4}" width="11" height="8" rx="2" fill="${n ? `rgba(79,209,165,${Math.min(1, .25 + n / 25)})` : '#1b1d24'}"><title>${n} reviews</title></rect>`).join('')}</svg><div class="mut" style="font-size:12px">Consistency beats volume: a little every day is how memories become permanent.</div></div></div>
+      <h2>Leeches — cards that keep slipping</h2>${leeches.length ? `<div class="grid g3">${leeches.map(x => `<div class="acard"><div class="dg" data-play="${x.a.id}">${diagram(Object.assign({ set: ALL[x.a.id].set }, x.a), 100)}</div><div class="nm">${esc(x.a.name)} <span class="tag">${x.c.lapses} lapses</span></div>${chunkHTML(x.a.alg)}<div class="mut" style="font-size:12px">Fix: write a vivid hook, learn it from a different angle, or swap to an alternative algorithm that feels better.</div></div>`).join('')}</div>` : '<div class="mut">None — great.</div>'}`;
+  }
+  function howView() {
+    const P = [
+      ['Retrieval, not re-reading', 'Every card makes you pull the algorithm out of memory (typing it or doing it). Retrieval practice is the strongest known memory booster — far stronger than watching or re-reading.'],
+      ['Proof, not guessing', 'Your typed or 3D answer is checked on the cube engine. "I think I knew it" never counts — so the schedule is based on what you really remember.'],
+      ['Spaced, just before you forget', 'A modern forgetting-curve model (FSRS-style) estimates each card\'s memory stability and brings it back when recall would drop to your target (95% in Perfect mode). Intervals grow: 1 day → 2 → 4 → 7 → 12 → 20 → 32 days and beyond.'],
+      ['Picture → algorithm', 'Cards show the case picture (from a random angle), never the name — exactly the cue you get during a real solve.'],
+      ['Chunking', 'Algorithms are split into named triggers (Sexy, Sledgehammer, Sune, inserts…). 14 moves become 3–4 chunks your working memory can hold.'],
+      ['Elaborative encoding', 'Memory hooks (a story or image you write yourself) link the picture to the chunks. Self-made hooks are remembered far better than given ones.'],
+      ['Interleaving', 'New cards are mixed between reviews and sets can be combined (PLL + OLL + F2L) — harder in the moment, much better long-term discrimination.'],
+      ['Desirable difficulty & leeches', 'Failed cards return within minutes, then tomorrow. Cards failing 3+ times are flagged as leeches so you can fix the encoding instead of grinding.'],
+      ['Sleep and consistency', 'Do your session daily (it is short) and preferably not just before bed is fine too — sleep consolidates what you reviewed. The streak and heatmap help keep the habit.'],
+      ['Muscle memory on top', 'After recall is solid, the Timer and real solves turn the knowledge into automatic finger patterns. Recall first, speed second.']
+    ];
+    $('#tr').innerHTML = `<div class="grid g2">${P.map((p, i) => `<div class="secret"><b>${i + 1}. ${esc(p[0])}</b>${esc(p[1])}</div>`).join('')}</div><div class="note">Techniques from memory science (retrieval practice, spacing, interleaving, elaborative encoding), the same family of methods used in Mind Mastery.</div>`;
+  }
+
+  // --- Letter pairs (BLD) + memory palace ---
+  const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWX';
+  function pairsView() {
+    const pal = (S.palace && S.palace.list) || [];
+    const lpN = Object.keys(S.lp).length;
+    $('#tr').innerHTML = `<div class="grid" style="grid-template-columns:1fr 1fr;align-items:start">
+      <div class="card"><h3>🏛️ Your memory palace</h3><div class="mut" style="font-size:13px">List places along a route you know perfectly (your flat in Grasse, the gym…), in order. One letter pair goes on each place during blindfolded memo.</div><textarea id="pal" rows="8" style="width:100%;margin-top:8px" placeholder="front door&#10;shoe rack&#10;kitchen sink&#10;fridge&#10;…">${esc(pal.join('\n'))}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" id="palsave">Save palace</button><span class="mut" style="font-size:12px">${pal.length} places</span></div></div>
+      <div class="card"><h3>🖼️ Letter-pair images</h3><div class="mut" style="font-size:13px">Give each pair a vivid image (MD = doctor, KB = kebab…). ${lpN} / 552 defined — define them as they come up in drills.</div>
+      <div class="row" style="margin-top:8px"><input id="lpk" maxlength="2" placeholder="AB" style="width:70px;text-transform:uppercase"><input id="lpv" placeholder="image (e.g. abbey)" style="flex:1"><button class="btn sm" id="lpsave">Save</button></div>
+      <div style="max-height:180px;overflow:auto;margin-top:8px;font-size:13px">${Object.keys(S.lp).sort().map(k => `<span class="chip" data-lpe="${k}"><b>${k}</b> ${esc(S.lp[k])}</span>`).join('') || '<span class="mut">No images yet.</span>'}</div></div></div>
+      <div class="card" style="margin-top:14px"><h3>⏱️ Memo drill</h3><div class="mut" style="font-size:13px">A real blindfolded memo: memorise the letters as pairs (images on your palace), hide them, type them back. Score = all correct.</div>
+      <div class="row" style="margin-top:8px">${[8, 12, 16, 20].map(n => `<span class="chip" data-md="${n}">${n} letters${n === 12 ? ' (≈ edges)' : ''}</span>`).join('')}<span class="mut" style="font-size:12px">Best: ${Object.entries(S.memo || {}).map(([k, v]) => `${k}→${(v / 1000).toFixed(1)}s`).join(' · ') || '—'}</span></div><div id="md"></div></div>`;
+    $('#palsave').onclick = () => { S.palace = { list: $('#pal').value.split('\n').map(x => x.trim()).filter(Boolean) }; save(); toast('Palace saved'); pairsView(); };
+    $('#lpsave').onclick = () => { const k = $('#lpk').value.toUpperCase().trim(), v = $('#lpv').value.trim(); if (!/^[A-X]{2}$/.test(k)) return toast('Pair must be two letters A–X'); if (v) S.lp[k] = v; else delete S.lp[k]; save(); pairsView(); };
+    $$('[data-lpe]').forEach(c => c.onclick = () => { $('#lpk').value = c.dataset.lpe; $('#lpv').value = S.lp[c.dataset.lpe]; });
+    $$('[data-md]').forEach(c => c.onclick = () => memoDrill(+c.dataset.md));
+  }
+  function memoDrill(n) {
+    const pool = LETTERS.replace(/[BM]/g, ''), seq = []; while (seq.length < n) { const l = pool[Math.floor(Math.random() * pool.length)]; if (seq.length % 2 === 1 && l === seq[seq.length - 1]) continue; seq.push(l); }
+    const pairs = []; for (let i = 0; i < seq.length; i += 2) pairs.push(seq.slice(i, i + 2).join(''));
+    const pal = (S.palace && S.palace.list) || []; const t0 = Date.now();
+    $('#md').innerHTML = `<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:12px">${pairs.map((p, i) => `<div class="stat" style="min-width:110px;text-align:center"><b style="letter-spacing:4px">${p}</b><span>${esc(S.lp[p] || '?')}${pal[i] ? ' @ ' + esc(pal[i]) : ''}</span></div>`).join('')}</div><button class="btn pri" id="mdh" style="margin-top:10px">Memorised — hide them</button>`;
+    $('#mdh').onclick = () => {
+      const memoT = Date.now() - t0;
+      $('#md').innerHTML = `<div class="mut" style="margin-top:10px">Memo time ${(memoT / 1000).toFixed(1)} s. Now type all ${n} letters:</div><input id="mdin" style="width:100%;font-size:22px;letter-spacing:6px;text-transform:uppercase;margin-top:6px" autocomplete="off"><button class="btn pri" id="mdc" style="margin-top:8px">Check</button>`;
+      $('#mdin').focus();
+      const chk = () => { const v = $('#mdin').value.toUpperCase().replace(/[^A-X]/g, ''); const right = v === seq.join('');
+        if (right) { S.memo = S.memo || {}; const b = S.memo[n]; if (!b || memoT < b) { S.memo[n] = memoT; toast('🏆 New memo record!'); confetti(); } addXP(10 + n, 'perfect memo'); }
+        $('#md').innerHTML = `<div class="${right ? 'ok' : 'bad'}" style="margin-top:10px;font-size:18px">${right ? '✔ Perfect recall' : '✘ Not quite'}</div><div class="alg" style="font-size:18px;letter-spacing:4px">${pairs.map((p, i) => { const g = v.slice(i * 2, i * 2 + 2); return `<span style="color:${g === p ? 'var(--ok)' : 'var(--bad)'}">${p}</span>`; }).join(' ')}</div><div class="mut" style="font-size:12.5px">Missed pairs → give them a stronger image in the list above.</div><button class="btn" id="mda" style="margin-top:8px">Again</button>`; save();
+        $('#mda').onclick = () => memoDrill(n); };
+      $('#mdc').onclick = chk; $('#mdin').onkeydown = e => { if (e.key === 'Enter') chk(); };
+    };
   }
   let qStreak = 0;
   function quizCard() {
@@ -3376,12 +3594,14 @@ window.LIBRARY = [
 
   // ---------- boot ----------
   (S.solves || []).forEach(solveId);
+  ['hooks', 'rlog', 'lp', 'memo'].forEach(k => { if (!S[k]) S[k] = {}; });
+  for (const id in S.srs) { const c = S.srs[id]; if (c && c.box != null && c.s == null) { const sd = [0.5, 1, 2, 4, 8, 16, 32][c.box] || 1; S.srs[id] = { s: sd, d: 5, reps: c.box, lapses: 0, last: (c.due || Date.now()) - sd * 864e5, due: c.due || Date.now(), lastG: 2 }; if (!c.box) delete S.srs[id]; } }
   buildNav(); renderXP(); go('home');
   $('#menuBtn').onclick = () => document.body.classList.toggle('menu');
   $('#scrim').onclick = () => document.body.classList.remove('menu');
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
   if (gsCfg().token) setTimeout(() => gsSync(), 1500);
-  window.__CJM = { go, S, SETS };
+  window.__CJM = { go, S, SETS, sess: () => session };
 })();
 
 </script></body></html>
