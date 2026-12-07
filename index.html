@@ -3407,7 +3407,7 @@ window.LIBRARY = [
       <div class="row" style="margin-top:8px"><button class="btn" id="pause">⏸ Pause</button><button class="btn" id="slow">🐢 Slow-mo</button><label class="mut"><input type="checkbox" id="trl"> Trails</label><label class="mut"><input type="checkbox" id="hnd" checked> Hands</label></div></div></div></div>`;
     const cv = $('#jcanvas'); const fit = () => { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; cv.width = r.width * d; cv.height = r.height * d; };
     fit(); const ro = new ResizeObserver(fit); ro.observe(cv);
-    if (SIM) SIM.destroy(); SIM = new JuggleCore.Sim(cv);
+    if (SIM) SIM.destroy(); SIM = new JuggleCore.Sim(cv); if (!DESKTOP) SIM.bps = 4.2; // desktop starts slower (2.2), phone unchanged
     const setP = p => {
       const v = SIM.set(p);
       if (!v.ok) { $('#ssmsg').innerHTML = `<span class="bad">✘ ${esc(v.err)}</span>`; return; }
@@ -3509,7 +3509,7 @@ window.LIBRARY = [
 
   VIEWS.sources = () => {
     main.innerHTML = `<h1>Sources</h1><p class="sub">The authors and works behind the methods, algorithms and juggling knowledge in this app.</p>
-      <ul class="srclist">${CONTENT.sources.map(s => `<li><b>${esc(s.a)}</b> — <span class="mut">${esc(s.w)}</span></li>`).join('')}</ul>
+      ${DESKTOP ? `<ul class="srclist">${CONTENT.sources.map(s => `<li><b>${esc(s.a)}</b> — <span class="mut">${esc(s.w)}</span></li>`).join('')}</ul>` : `<div class="grid g2">${CONTENT.sources.map(s => `<div class="card"><b>${esc(s.a)}</b><div class="mut" style="font-size:13.5px">${esc(s.w)}</div></div>`).join('')}</div>`}
       <div class="note">This app was created with the help of AI. Explanations are written in our own words. Every algorithm was checked by simulating it on a virtual cube before being included.</div>
       <h2>Your data</h2><div class="card"><div class="row"><button class="btn" id="exp">Export backup</button><label class="btn">Import backup<input type="file" id="imp" accept=".json" style="display:none"></label><button class="btn" id="wipe">Reset everything</button></div></div>`;
     $('#exp').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' })); a.download = 'cube-juggle-mastery-backup.json'; a.click(); };
